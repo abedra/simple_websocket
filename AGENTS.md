@@ -36,7 +36,7 @@ cmake --build build
 - The test target builds with `-Wall -Werror`.
 - The Poco helpers are compiled only when `<Poco/Net/WebSocket.h>` is found
   (`__has_include`).
-- The example does not use the local header: it fetches the `v0.0.10` tag (see
+- The example does not use the local header: it fetches the `v0.0.11` tag (see
   `example/cmake/simple_websocket.cmake`). It also pins a different Poco release
   than `cmake/poco.cmake`.
 - `fromPoco` matches exact flag values with FIN set; anything else becomes
