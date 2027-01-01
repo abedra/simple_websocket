@@ -96,4 +96,13 @@ int received = webSocket.receiveFrame(buf, FRAME_SIZE, flags);
 SimpleWebSocket::Message message = SimpleWebSocket::Poco::fromPoco(flags, buf, received);
 ```
 
+The `SimpleWebSocket::Poco::wrapper<SIZE>` and `tls_wrapper<SIZE>` functions connect and return a `Wrapper<SIZE>`. Its `receive(flags)` returns a `std::vector<char>` that the caller owns, where `SIZE` is the largest frame accepted (Poco throws on a larger one).
+
+```c++
+const auto received = client.receive(flags);
+SimpleWebSocket::Message message = SimpleWebSocket::Poco::fromPoco(flags, received.data(), static_cast<int>(received.size()));
+```
+
+Store the result by value. A `std::span<const char>` bound directly to the call would dangle. This replaces the earlier `std::span<char>` return type.
+
 ### Boost Beast (TODO)

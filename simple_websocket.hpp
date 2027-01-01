@@ -383,10 +383,14 @@ namespace SimpleWebSocket::Poco {
         webSocket_.close();
       }
 
-      [[nodiscard]] std::span<char> receive(int &flags) {
-        char buffer[SIZE];
-        int bytesReceived = webSocket_.receiveFrame(buffer, SIZE, flags);
-        return {buffer, static_cast<size_t>(bytesReceived)};
+      [[nodiscard]] std::vector<char> receive(int &flags) {
+        std::vector<char> buffer(SIZE);
+        const int bytesReceived = webSocket_.receiveFrame(buffer.data(), SIZE, flags);
+        if (bytesReceived <= 0) {
+          return {};
+        }
+        buffer.resize(static_cast<size_t>(bytesReceived));
+        return buffer;
       }
       
       int send(const std::string &message, int opCode) {

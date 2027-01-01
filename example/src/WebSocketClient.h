@@ -27,7 +27,7 @@ struct WebSocketClient final {
       );
 
       while (continueRunning) {
-        std::span<char> result = delegate.receive(flags);
+        const auto result = delegate.receive(flags);
         SimpleWebSocket::Message message = SimpleWebSocket::Poco::fromPoco(flags, result.data(), static_cast<int>(result.size()));
         const std::variant<std::monostate, std::string> &parseResult = parser.parse(message);
         if (std::holds_alternative<std::monostate>(parseResult)) {
