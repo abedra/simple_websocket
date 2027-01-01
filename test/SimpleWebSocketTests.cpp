@@ -1,6 +1,16 @@
 #define CATCH_CONFIG_MAIN
 #include <catch2/catch.hpp>
 #include "../simple_websocket.hpp"
+#include <Poco/Net/HTTPRequestHandler.h>
+#include <Poco/Net/HTTPRequestHandlerFactory.h>
+#include <Poco/Net/HTTPServer.h>
+#include <Poco/Net/HTTPServerParams.h>
+#include <Poco/Net/HTTPServerRequest.h>
+#include <Poco/Net/HTTPServerResponse.h>
+#include <Poco/Net/NetException.h>
+#include <Poco/Net/ServerSocket.h>
+#include <Poco/Net/StreamSocket.h>
+#include <Poco/ThreadPool.h>
 
 struct TestFrameHandler final : SimpleWebSocket::FrameHandler {
   explicit TestFrameHandler(std::vector<std::string>& messages) : messages_(messages) {}
@@ -274,4 +284,167 @@ TEST_CASE("Poco Undefined")
   SimpleWebSocket::Message actual = SimpleWebSocket::Poco::fromPoco(flags, buf, size);
   SimpleWebSocket::Message expected = SimpleWebSocket::Message{SimpleWebSocket::UndefinedFrame{}};
   CHECK(expected == actual);
+}
+
+using Bytes = std::vector<char>;
+using ReceiveResult = decltype(std::declval<SimpleWebSocket::Poco::Wrapper<1024> &>().receive(std::declval<int &>()));
+static_assert(std::is_same_v<ReceiveResult, Bytes>);
+static_assert(!std::is_convertible_v<ReceiveResult, std::span<char>>);
+
+// Sends the frames selected by the request URI, then waits for the client to close.
+struct LoopbackHandler final : Poco::Net::HTTPRequestHandler {
+  void handleRequest(Poco::Net::HTTPServerRequest &request, Poco::Net::HTTPServerResponse &response) override {
+    try {
+      Poco::Net::WebSocket webSocket{request, response};
+      webSocket.setReceiveTimeout(Poco::Timespan(5, 0));
+      webSocket.setSendTimeout(Poco::Timespan(5, 0));
+
+      const auto send = [&webSocket](const std::string &payload, int flags) {
+        webSocket.sendFrame(payload.data(), static_cast<int>(payload.size()), flags);
+      };
+      const std::string &uri = request.getURI();
+
+      if (uri == "/two") {
+        send("first message", Poco::Net::WebSocket::FRAME_TEXT);
+        send("second", Poco::Net::WebSocket::FRAME_TEXT);
+      } else if (uri == "/types") {
+        send("hello", Poco::Net::WebSocket::FRAME_TEXT);
+        send(std::string("a\0b", 3), Poco::Net::WebSocket::FRAME_BINARY);
+      } else if (uri == "/empty") {
+        send("", Poco::Net::WebSocket::FRAME_TEXT);
+      } else if (uri == "/oversized") {
+        send(std::string(1025, 'x'), Poco::Net::WebSocket::FRAME_TEXT);
+      } else if (uri == "/close") {
+        webSocket.close();
+        return;
+      }
+
+      char buffer[16];
+      int flags;
+      webSocket.receiveFrame(buffer, sizeof(buffer), flags);
+    } catch (const Poco::Exception &) {
+      // The client side of the test reports any failure this causes.
+    }
+  }
+};
+
+struct LoopbackHandlerFactory final : Poco::Net::HTTPRequestHandlerFactory {
+  Poco::Net::HTTPRequestHandler *createRequestHandler(const Poco::Net::HTTPServerRequest &) override {
+    return new LoopbackHandler;
+  }
+};
+
+// Declare before any client, so that the client closes before the server stops.
+struct LoopbackServer final {
+  LoopbackServer() {
+    server_.start();
+  }
+
+  ~LoopbackServer() {
+    server_.stop();
+    pool_.joinAll();
+  }
+
+  [[nodiscard]] Poco::UInt16 port() const {
+    return socket_.address().port();
+  }
+
+private:
+  Poco::ThreadPool pool_;
+  Poco::Net::ServerSocket socket_{Poco::Net::SocketAddress{"127.0.0.1", 0}};
+  Poco::Net::HTTPServer server_{new LoopbackHandlerFactory, pool_, socket_, new Poco::Net::HTTPServerParams};
+};
+
+static SimpleWebSocket::Message toMessage(int flags, const Bytes &bytes) {
+  return SimpleWebSocket::Poco::fromPoco(flags, bytes.data(), static_cast<int>(bytes.size()));
+}
+
+TEST_CASE("Poco Wrapper receive returns data owned by the caller")
+{
+  const LoopbackServer server;
+  const std::string expected = "first message";
+  Bytes first;
+  {
+    auto client = SimpleWebSocket::Poco::wrapper<1024>("127.0.0.1", server.port(), "/two");
+    int flags = 0;
+    first = client.receive(flags);
+    const Bytes second = client.receive(flags);
+
+    CHECK(second == Bytes{'s', 'e', 'c', 'o', 'n', 'd'});
+    CHECK(first == Bytes(expected.begin(), expected.end()));
+  }
+
+  CHECK(first == Bytes(expected.begin(), expected.end()));
+}
+
+TEST_CASE("Poco Wrapper receive returns text and binary frames")
+{
+  const LoopbackServer server;
+  auto client = SimpleWebSocket::Poco::wrapper<1024>("127.0.0.1", server.port(), "/types");
+
+  int flags = 0;
+  const auto text = client.receive(flags);
+  CHECK(flags == SimpleWebSocket::Poco::TEXT_FRAME);
+  CHECK(text == Bytes{'h', 'e', 'l', 'l', 'o'});
+  CHECK(toMessage(flags, text) == SimpleWebSocket::Message{SimpleWebSocket::TextFrame{"hello"}});
+
+  const auto binary = client.receive(flags);
+  CHECK(flags == SimpleWebSocket::Poco::BINARY_FRAME);
+  CHECK(binary == Bytes{'a', '\0', 'b'});
+  CHECK(toMessage(flags, binary) == SimpleWebSocket::Message{SimpleWebSocket::BinaryFrame{{'a', '\0', 'b'}}});
+}
+
+TEST_CASE("Poco Wrapper receive returns nothing for an empty text frame")
+{
+  const LoopbackServer server;
+  auto client = SimpleWebSocket::Poco::wrapper<1024>("127.0.0.1", server.port(), "/empty");
+
+  int flags = 0;
+  const auto result = client.receive(flags);
+
+  CHECK(result.empty());
+  CHECK(flags == SimpleWebSocket::Poco::TEXT_FRAME);
+  CHECK(toMessage(flags, result) == SimpleWebSocket::Message{SimpleWebSocket::TextFrame{""}});
+}
+
+TEST_CASE("Poco Wrapper receive returns nothing when the peer closes")
+{
+  const LoopbackServer server;
+  auto client = SimpleWebSocket::Poco::wrapper<1024>("127.0.0.1", server.port(), "/close");
+
+  int flags = -1;
+  const auto result = client.receive(flags);
+
+  CHECK(result.empty());
+  CHECK(flags == 0);
+}
+
+TEST_CASE("Poco Wrapper receive propagates the oversized frame exception")
+{
+  const LoopbackServer server;
+  auto client = SimpleWebSocket::Poco::wrapper<1024>("127.0.0.1", server.port(), "/oversized");
+
+  int flags = 0;
+  CHECK_THROWS_AS(client.receive(flags), Poco::Net::WebSocketException);
+}
+
+TEST_CASE("Poco Wrapper receive returns nothing when a non-blocking read has no data")
+{
+  const LoopbackServer server;
+  Poco::Net::StreamSocket socket{Poco::Net::SocketAddress{"127.0.0.1", server.port()}};
+  socket.setReceiveTimeout(Poco::Timespan(5, 0));
+  Poco::Net::HTTPClientSession session{socket};
+  Poco::Net::HTTPRequest request{Poco::Net::HTTPRequest::HTTP_GET, "/silent", Poco::Net::HTTPMessage::HTTP_1_1};
+  Poco::Net::HTTPResponse response;
+  Poco::Net::WebSocket webSocket{session, request, response};
+  // Poco 1.12.4 only reports "no data" as a negative count when the socket under
+  // the WebSocket is non-blocking too.
+  socket.setBlocking(false);
+  webSocket.setBlocking(false);
+  SimpleWebSocket::Poco::Wrapper<1024> client{webSocket};
+
+  int flags = 0;
+  const auto result = client.receive(flags);
+
+  CHECK(result.empty());
 }

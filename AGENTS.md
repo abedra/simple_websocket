@@ -39,8 +39,6 @@ cmake --build build
 - The example does not use the local header: it fetches the `v0.0.10` tag (see
   `example/cmake/simple_websocket.cmake`). It also pins a different Poco release
   than `cmake/poco.cmake`.
-- `Poco::Wrapper::receive` returns a `std::span` into a local buffer, which
-  dangles once the function returns.
 - `fromPoco` matches exact flag values with FIN set; anything else becomes
   `UndefinedFrame`.
 
