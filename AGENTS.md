@@ -50,11 +50,9 @@ build the example.
 - The test target builds with `-Wall -Werror`.
 - The Poco helpers are compiled only when `<Poco/Net/WebSocket.h>` is found
   (`__has_include`).
-- The example does not use the local header: it fetches the `v0.0.10` tag (see
+- The example does not use the local header: it fetches the `v0.0.11` tag (see
   `example/cmake/simple_websocket.cmake`). `example/cmake/poco.cmake` and
   `cmake/poco.cmake` pin the same Poco release (1.15.4); change them together.
-- The fetched tag adds its own test target to the example build. To build only
-  the example, use `cmake --build build --target example`.
 - Poco sends executables to `bin/`. The test and example targets override this,
   so they stay at the top of the build directory.
 - `fromPoco` matches exact flag values with FIN set; anything else becomes
