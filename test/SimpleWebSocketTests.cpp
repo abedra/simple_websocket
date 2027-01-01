@@ -437,9 +437,8 @@ TEST_CASE("Poco Wrapper receive returns nothing when a non-blocking read has no 
   Poco::Net::HTTPRequest request{Poco::Net::HTTPRequest::HTTP_GET, "/silent", Poco::Net::HTTPMessage::HTTP_1_1};
   Poco::Net::HTTPResponse response;
   Poco::Net::WebSocket webSocket{session, request, response};
-  // Poco 1.12.4 only reports "no data" as a negative count when the socket under
-  // the WebSocket is non-blocking too.
-  socket.setBlocking(false);
+  // On Poco 1.15.4 this switches the socket under the WebSocket, and the read
+  // then reports "no data" as a negative count.
   webSocket.setBlocking(false);
   SimpleWebSocket::Poco::Wrapper<1024> client{webSocket};
 

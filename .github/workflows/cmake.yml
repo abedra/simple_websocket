@@ -6,100 +6,103 @@ on:
   pull_request:
     branches: [ master ]
 
+permissions:
+  contents: read
+
 env:
   # Customize the CMake build type here (Release, Debug, RelWithDebInfo, etc.)
   BUILD_TYPE: Release
 
 jobs:
-  gcc-build:
-    name: GCC ${{ matrix.version }}
-    runs-on: ubuntu-20.04
-    
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+
     strategy:
       fail-fast: false
       matrix:
-        version: ['10', '11']
-    
+        include:
+          - { name: GCC 12, os: ubuntu-24.04, cc: gcc-12, cxx: g++-12 }
+          - { name: GCC 13, os: ubuntu-24.04, cc: gcc-13, cxx: g++-13 }
+          - { name: GCC 14, os: ubuntu-24.04, cc: gcc-14, cxx: g++-14 }
+          - { name: GCC 15, os: ubuntu-26.04, cc: gcc-15, cxx: g++-15 }
+          - { name: Clang 16, os: ubuntu-24.04, cc: clang-16, cxx: clang++-16 }
+          - { name: Clang 17, os: ubuntu-24.04, cc: clang-17, cxx: clang++-17 }
+          - { name: Clang 18, os: ubuntu-24.04, cc: clang-18, cxx: clang++-18 }
+          - { name: Clang 20, os: ubuntu-26.04, cc: clang-20, cxx: clang++-20 }
+          - { name: Clang 21, os: ubuntu-26.04, cc: clang-21, cxx: clang++-21 }
+          - { name: Clang 22, os: ubuntu-26.04, cc: clang-22, cxx: clang++-22 }
+
     env:
-      CC: gcc-${{ matrix.version }}
-      CXX: g++-${{ matrix.version }}
-    
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v7
 
     - name: Install dependencies
-      run: sudo apt-get install libcurl4-openssl-dev
-
-    - name: Install compiler
       run: |
-        sudo add-apt-repository "deb http://dk.archive.ubuntu.com/ubuntu/ bionic main universe"
         sudo apt-get update
-        sudo apt-get install -y g++-${{ matrix.version }} libbsd-dev uuid-dev
-    
-    - name: Create Build Environment
-      run: cmake -E make_directory ${{runner.workspace}}/build
+        sudo apt-get install -y libssl-dev
 
     - name: Configure CMake
-      shell: bash
-      working-directory: ${{runner.workspace}}/build
-      run: cmake $GITHUB_WORKSPACE -DCMAKE_BUILD_TYPE=$BUILD_TYPE
+      run: cmake -S . -B build -DCMAKE_BUILD_TYPE=$BUILD_TYPE
 
     - name: Build
-      working-directory: ${{runner.workspace}}/build
-      shell: bash
-      # Execute the build.  You can specify a specific target with "--target <NAME>"
-      run: cmake --build . --config $BUILD_TYPE
+      run: cmake --build build --config $BUILD_TYPE --parallel $(nproc)
 
     - name: Test
-      working-directory: ${{runner.workspace}}/build
-      shell: bash
-      # Execute tests defined by the CMake configuration.  
-      # See https://cmake.org/cmake/help/latest/manual/ctest.1.html for more detail
-      run: ctest -C $BUILD_TYPE
+      run: ctest --test-dir build -C $BUILD_TYPE --output-on-failure
 
-  clang-build:
-    name: Clang ${{ matrix.version }}
-    runs-on: ubuntu-20.04
-    
-    strategy:
-      fail-fast: false
-      matrix:
-        version: ['10', '11', '12', '13']
-    
+  # No runner image ships GCC 16 with OpenSSL 4, so build OpenSSL in a container.
+  gcc16-openssl4:
+    name: GCC 16, OpenSSL 4
+    runs-on: ubuntu-24.04
+    container: gcc:16
+
     env:
-      CC: clang-${{ matrix.version }}
-      CXX: clang++-${{ matrix.version }}
-    
-    steps:
-    - uses: actions/checkout@v2
+      CC: gcc
+      CXX: g++
+      OPENSSL_ROOT_DIR: /opt/openssl
+      LD_LIBRARY_PATH: /opt/openssl/lib
 
-    - name: Install dependencies
-      run: sudo apt-get install libcurl4-openssl-dev
-    
-    - name: Install compiler
+    steps:
+    - name: Install CMake and git
       run: |
-          curl -L https://apt.llvm.org/llvm-snapshot.gpg.key | sudo apt-key add -
-          sudo add-apt-repository "deb http://apt.llvm.org/focal/ llvm-toolchain-focal-${{ matrix.version }} main"
-          sudo apt-get update
-          sudo apt-get install -y clang-${{ matrix.version }} libstdc++-7-dev libbsd-dev uuid-dev
-    
-    - name: Create Build Environment
-      run: cmake -E make_directory ${{runner.workspace}}/build
+        apt-get update
+        apt-get install -y cmake git
+
+    - uses: actions/checkout@v7
+
+    - name: Build OpenSSL
+      run: |
+        git clone --depth 1 --branch openssl-4.1.1 https://github.com/openssl/openssl.git /tmp/openssl
+        cd /tmp/openssl
+        ./config --prefix=/opt/openssl --libdir=lib
+        make -j$(nproc)
+        make install_sw
 
     - name: Configure CMake
-      shell: bash
-      working-directory: ${{runner.workspace}}/build
-      run: cmake $GITHUB_WORKSPACE -DCMAKE_BUILD_TYPE=$BUILD_TYPE
+      run: cmake -S . -B build -DCMAKE_BUILD_TYPE=$BUILD_TYPE
 
     - name: Build
-      working-directory: ${{runner.workspace}}/build
+      run: cmake --build build --config $BUILD_TYPE --parallel $(nproc)
+
+    - name: Check that the tests use OpenSSL from /opt/openssl
       shell: bash
-      # Execute the build.  You can specify a specific target with "--target <NAME>"
-      run: cmake --build . --config $BUILD_TYPE
+      run: |
+        dependencies=$(ldd build/simple_websocket_test)
+        echo "$dependencies"
+        for library in libssl libcrypto; do
+          if ! found=$(grep "$library\.so" <<< "$dependencies"); then
+            echo "::error::$library is not linked"
+            exit 1
+          fi
+          if grep -v "=> /opt/openssl/lib/" <<< "$found"; then
+            echo "::error::$library does not come from /opt/openssl"
+            exit 1
+          fi
+        done
 
     - name: Test
-      working-directory: ${{runner.workspace}}/build
-      shell: bash
-      # Execute tests defined by the CMake configuration.  
-      # See https://cmake.org/cmake/help/latest/manual/ctest.1.html for more detail
-      run: ctest -C $BUILD_TYPE
+      run: ctest --test-dir build -C $BUILD_TYPE --output-on-failure
